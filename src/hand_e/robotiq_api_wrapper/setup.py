@@ -31,6 +31,7 @@ setup(
             'gripper_node = robotiq_api_wrapper.gripper_node:main',
             'api_test = robotiq_api_wrapper.api_test:main',
             'gripper_joint_publisher = robotiq_api_wrapper.gripper_joint_publisher:main',
+            'hande_grip_bridge = robotiq_api_wrapper.hande_grip_bridge:main',
         ],
     },
 )

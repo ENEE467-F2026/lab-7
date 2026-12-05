@@ -29,7 +29,8 @@ def generate_launch_description():
     # Merges UR joint_states and Robotiq joint_states into /joint_states
     joint_state_merger = Node(
         package="ur3e_hande_moveit_config",
-        executable="joint_state_merger",
+        executable="joint_state_merger.py",
+        # executable="joint_state_merger",
         name="joint_state_merger",
         output="screen",
         parameters=[

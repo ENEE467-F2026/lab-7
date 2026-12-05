@@ -44,6 +44,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 # Simple “home” joint config 
 home_q = [0.0, -1.5707, 0.0, -1.5707, 0.0, 0.0]
+# UR3e joint position limits (rad): +/-360 deg except the elbow, +/-180 deg (ur_description joint_limits.yaml)
+JOINT_LIMITS = [2 * np.pi, 2 * np.pi, np.pi, 2 * np.pi, 2 * np.pi, 2 * np.pi]
 
 class PickAndPlace(Node):
     def __init__(self):
@@ -69,9 +71,23 @@ class PickAndPlace(Node):
         # Parameters
         self.declare_parameter("synchronous", True)
         self.declare_parameter("obj_pos", "")       # "x y z" 
-        self.declare_parameter("z_pregrip", 0.23846336)
+        # z_pregrip: tool0 height at the grasp. <= 0 (default): computed from obj_pos z and the Hand-E
+        # geometry below. A positive value overrides it (the solution's value was 0.23846336).
+        self.declare_parameter("z_pregrip", -1.0)
         self.declare_parameter("z_offset", 0.08)
         self.declare_parameter("place_pos", "")     
+        # Hand-E geometry (robotiq_hande_description URDF): fingertips are 0.011 (coupler) + 0.099 (body)
+        # + 0.0465 (fingers) = 0.1565 m below tool0 when the tool points down.
+        self.declare_parameter("tcp_offset", 0.1565)
+        # Fingertip height relative to the object's centre at the grasp (negative = below centre).
+        # The fingers are 0.0465 m long, so with -0.01 the body clears objects up to ~7 cm tall.
+        self.declare_parameter("grasp_offset", -0.01)
+        # Table top height in base_link and the minimum fingertip clearance above it.
+        self.declare_parameter("table_z", 0.0)
+        self.declare_parameter("min_clearance", 0.005)
+        # True: place_pos z is where the object's centre should end up (tool0 height derived from the
+        # grasp). False: place_pos z is the tool0 height, as in the original code.
+        self.declare_parameter("place_z_is_object", True)
         self.declare_parameter("ee_frame", "tool0")
         self.declare_parameter("print_metrics", False)
         self.declare_parameter("max_vel_scale", 0.15)
@@ -114,6 +130,23 @@ class PickAndPlace(Node):
             rclpy.shutdown()
             return
 
+        # Grasp height from the gripper geometry (unless z_pregrip was given)
+        tcp_offset = self.get_parameter("tcp_offset").value
+        grasp_offset = self.get_parameter("grasp_offset").value
+        min_tool0_z = self.get_parameter("table_z").value + self.get_parameter("min_clearance").value + tcp_offset
+        if self.zpregrip <= 0.0:
+            self.zpregrip = self.obj_pos[2] + grasp_offset + tcp_offset
+            src = (f"object centre z {self.obj_pos[2]:.3f} + grasp_offset {grasp_offset:+.3f}"
+                   f" + tcp_offset {tcp_offset:.4f}")
+        else:
+            src = "z_pregrip parameter"
+        if self.zpregrip < min_tool0_z:
+            self.get_logger().warn(f"Grasp height {self.zpregrip:.3f} would put the fingertips within "
+                                   f"min_clearance of the table; raised to {min_tool0_z:.3f}.")
+            self.zpregrip = min_tool0_z
+        self.get_logger().info(f"Grasp: tool0 z = {self.zpregrip:.3f} ({src}); "
+                               f"fingertips at z = {self.zpregrip - tcp_offset:.3f}")
+
         # Cartesian waypoints from object pose
         self.approach_pos = [
             self.obj_pos[0],
@@ -132,6 +165,13 @@ class PickAndPlace(Node):
             if place_pos_str
             else self.compute_place_pos()
         )
+        if place_pos_str and self.get_parameter("place_z_is_object").value:
+            # The object is held tool0-to-object the same way as at the grasp, so set it down with
+            # its centre at the requested z.
+            obj_z = self.place_pos[2]
+            self.place_pos[2] = max(obj_z + (self.zpregrip - self.obj_pos[2]), min_tool0_z)
+            self.get_logger().info(f"Place: object centre z {obj_z:.3f} -> tool0 z = {self.place_pos[2]:.3f} "
+                                   f"(fingertips at z = {self.place_pos[2] - tcp_offset:.3f})")
 
         # MoveIt setup
         self.robot = ur
@@ -154,6 +194,17 @@ class PickAndPlace(Node):
 
         self.quat_xyzw = R.from_matrix(np.eye(3)).as_quat().tolist()
 
+        # Tool-down grasp orientation: taken from the recorded ur_pregrip pose (gripper pointing
+        # down at the table). self.quat_xyzw (identity) would point the gripper straight up, and
+        # home_q's orientation (tool horizontal) has no IK solution for most table positions.
+        R_pick = np.array(self.rtb_model.fkine(self.ur_pregrip, end=self.ee_frame).R)
+        self.pick_quat = R.from_matrix(R_pick).as_quat().tolist()
+        # Place: same grasp, turned about the vertical by as much as the base turns between the
+        # pick and place points, so the wrist doesn't also spin (the object turns with the base).
+        dyaw = (np.arctan2(self.place_pos[1], self.place_pos[0])
+                - np.arctan2(self.pre_grip_pos[1], self.pre_grip_pos[0]))
+        self.place_quat = (R.from_euler("z", dyaw) * R.from_matrix(R_pick)).as_quat().tolist()
+
         # Compute joint targets with IK
         # TODO (2a) — Compute IK for each sub-task
         # using self.solve_ik(...) with appropriate seeds ie home_q, self.approach_q, etc.
@@ -164,14 +215,13 @@ class PickAndPlace(Node):
         self.get_logger().info(f"Computing IK for pre-grip at {self.pre_grip_pos}")
         self.pre_grip_q = None
 
+        self.get_logger().info(f"Computing IK for place at {self.place_pos}")
+        self.place_q = None
+
         # lift reuses the approach config with higher Z (optionally)
         self.after_pick_q = None
 
-        self.get_logger().info(f"Computing IK for place at {self.place_pos}")
-        self.place_q = None
-        
         self.retreat_q = None
-
 
 
         # Gripper goals 
@@ -181,6 +231,8 @@ class PickAndPlace(Node):
         self.u_grip = 1
         self.close_goal = [self.p_grip_close, self.u_grip, self.f_grip]
         self.open_goal = [self.p_grip_open, self.u_grip, self.f_grip]
+
+
 
         self.gripper_action_client = ActionClient(
             self,
@@ -192,15 +244,18 @@ class PickAndPlace(Node):
         # Start sequence
         self.start_pnp_sequence()
 
-    def _ik_rtb(self, pos_xyz, q0=None):
+    def _ik_rtb(self, pos_xyz, q0=None, quat_xyzw=None):
         """Compute IK using Robotics Toolbox as fallback"""
 
         # choose initial seed for IK
         q0_seed = q0 if q0 is not None else self.ur_approach
         se_approach = self.rtb_model.fkine(q0_seed, end=self.ee_frame)
+        # target orientation: the one requested, else the seed pose's
+        R_goal = (R.from_quat(quat_xyzw).as_matrix() if quat_xyzw is not None
+                  else np.array(se_approach.R))
 
         # rtb fallback using the chosen seed's pose
-        T_goal = sm.SE3.Trans(x=pos_xyz[0], y=pos_xyz[1], z=pos_xyz[2]) * sm.SE3.Rt(se_approach.R, [0,0,0])
+        T_goal = sm.SE3.Trans(x=pos_xyz[0], y=pos_xyz[1], z=pos_xyz[2]) * sm.SE3.Rt(R_goal, [0,0,0])
         q_rtb = self.rtb_model.ikine_LM(
             Tep=T_goal,
             q0=q0_seed,
@@ -338,22 +393,63 @@ class PickAndPlace(Node):
 
 
     # ik helper using MoveIt2 with warm-start
-    def solve_ik(self, pos, seed=None):
+    def _arm_q(self, js):
+        """JointState -> arm joint positions in self.joint_names order (None if any are missing)."""
+        m = dict(zip(js.name, js.position))
+        if not all(j in m for j in self.joint_names):
+            return None
+        return [float(m[j]) for j in self.joint_names]
+
+    def solve_ik(self, pos, seed=None, quat_xyzw=None, ref=None):
+        """IK for tool0 at pos with orientation quat_xyzw (default: tool-down pick orientation).
+        seed: joint angles to start the solver from. ref: configuration the arm will move from;
+        among the solutions found, the one needing the least joint motion from ref is returned."""
         if seed is None:
             seed = self.moveit2.joint_state if self.moveit2.joint_state is not None else home_q
+        # seed may be a JointState (current robot state) or a list of joint angles
+        seed_q = (self._arm_q(seed) if hasattr(seed, "position") else list(seed)) or list(home_q)
+        ref_q = list(ref) if ref is not None else seed_q
+        if quat_xyzw is None:
+            quat_xyzw = self.pick_quat
 
-        # MoveIt IK
-        q = self.moveit2.compute_ik(pos, self.quat_xyzw, start_joint_state=seed)
-        if q is not None:
-            return list(q)
+        # RTB IK: generic UR3 model with a loose tolerance, so only a starting guess for the UR3e
+        q_rtb = self._ik_rtb(pos, q0=seed_q, quat_xyzw=quat_xyzw)
 
-        # RTB IK
-        q_rtb = self._ik_rtb(pos, q0=seed)
+        # MoveIt IK (real UR3e model, collision-checked against the planning scene). Its KDL solver
+        # (5 ms timeout) converges to one of up to 8 arm configurations depending on where it starts,
+        # and the one nearest the seed may be in collision (e.g. elbow into the table). So start it
+        # from the seed, ref, the RTB guess and a few fixed random configurations, and keep the
+        # solution closest to ref.
+        rng = np.random.default_rng(0)
+        starts = [seed_q, ref_q] + ([q_rtb] if q_rtb is not None else [])
+        starts += [(rng.uniform(-1, 1, 6) * np.minimum(JOINT_LIMITS, np.pi)).tolist()
+                   for _ in range(8)]
+        candidates = []
+        for s in starts:
+            js = self.moveit2.compute_ik(pos, quat_xyzw, start_joint_state=s)
+            q = self._arm_q(js) if js is not None else None
+            if q is None:
+                continue
+            # MoveIt may return angles wrapped by 2*pi: same pose, but a joint-space plan would
+            # swing the joint ~360 deg. Use, per joint, the equivalent angle nearest ref that is
+            # inside the joint's limits (the elbow is only +/-180 deg).
+            q = [min((qi + 2 * np.pi * k for k in range(-2, 3) if abs(qi + 2 * np.pi * k) <= lim),
+                     key=lambda a: abs(a - ri), default=qi)
+                 for qi, ri, lim in zip(q, ref_q, JOINT_LIMITS)]
+            if all(abs(a) <= lim + 1e-6 for a, lim in zip(q, JOINT_LIMITS)):
+                candidates.append(q)
+        if candidates:
+            q = min(candidates, key=lambda c: np.max(np.abs(np.array(c) - np.array(ref_q))))
+            travel = np.degrees(np.abs(np.array(q) - np.array(ref_q)))
+            self.get_logger().info(
+                f"\x1b[32mMoveIt IK success at pos_xyz: {pos}, with q: {[round(v, 4) for v in q]} "
+                f"(max joint change {travel.max():.1f} deg, joint {int(travel.argmax())})\x1b[0m")
+            return q
+
+        # MoveIt unavailable or failed: fall back to the RTB result (or None)
         if q_rtb is not None:
-            return q_rtb
-
-        # give up
-        return None
+            self.get_logger().warn(f"Using RTB IK result for {pos} (approximate: generic UR3 model).")
+        return q_rtb
 
     # Miror place position if not provided
     def compute_place_pos(self) -> List[float]:
@@ -377,12 +473,17 @@ class PickAndPlace(Node):
 
         # wait for exec
         t2 = time.time()
-        self.moveit2.wait_until_executed()
+        ok = self.moveit2.wait_until_executed()
         t3 = time.time()
 
         exec_dt = t3 - t2
         self.exec_times.append(exec_dt)
         self.get_logger().info(f"[{label}] Exec time: {exec_dt:.4f} s")
+        if not ok:
+            # stop the sequence: carrying on would e.g. close the gripper somewhere else
+            self.planning_success = False
+            self.get_logger().error(f"[{label}] Motion failed (planning or execution); stopping the sequence.")
+        return ok
 
     # Pick-and-place sequence
     def start_pnp_sequence(self):
@@ -398,11 +499,13 @@ class PickAndPlace(Node):
 
         # Approach
         self.get_logger().info("Moving to approach_q")
-        self.timed_motion(self.approach_q, "APPROACH")
+        if not self.timed_motion(self.approach_q, "APPROACH"):
+            return
 
         # Pre-grip
         self.get_logger().info("Moving to pre_grip_q")
-        self.timed_motion(self.pre_grip_q, "PRE-GRIP")
+        if not self.timed_motion(self.pre_grip_q, "PRE-GRIP"):
+            return
 
         # Close gripper
         self.send_gripper_goal(self.close_goal, self.after_gripper_closed)
@@ -410,18 +513,21 @@ class PickAndPlace(Node):
     def after_gripper_closed(self):
         # Lift
         self.get_logger().info("Gripper closed, lifting...")
-        self.timed_motion(self.after_pick_q, "LIFT")
+        if not self.timed_motion(self.after_pick_q, "LIFT"):
+            return
 
         # Place
         self.get_logger().info("Moving to place_q")
-        self.timed_motion(self.place_q, "PLACE")
+        if not self.timed_motion(self.place_q, "PLACE"):
+            return
 
         # Open gripper
         self.send_gripper_goal(self.open_goal, self.after_gripper_opened)
 
     def after_gripper_opened(self):
         self.get_logger().info("Gripper opened, retreating to home...")
-        self.timed_motion(self.retreat_q, "RETREAT")
+        if not self.timed_motion(self.retreat_q, "RETREAT"):
+            return
 
         # Summary
         self.get_logger().info("Pick-and-place sequence complete.")

@@ -68,3 +68,31 @@ The command will launch VSCode on your host and automatically attach it to the r
 ## Lab Instructions
 
 Please follow the [lab manual](Lab_7_Putting_it_All_Together_Autonomous_Manipulation_on_the_UR3e-HandE.pdf) closely. All instructions are contained inside the lab manual.
+
+## Updated Commands
+
+```bash
+
+# --- host ---
+cd ~/Labs/lab-7/docker
+userid=$(id -u) groupid=$(id -g) docker compose -f lab-7-hw-compose.yml build      # once
+xhost +local:root
+userid=$(id -u) groupid=$(id -g) docker compose -f lab-7-hw-compose.yml run --rm lab-7-hw-docker
+# more terminals:  docker exec -it $(docker ps -q --filter ancestor=lab-7-hw-image) bash
+
+# --- container, once ---
+cd ~/ros2_ws && colcon build --symlink-install && source install/setup.bash
+
+# --- pendant: Tool I/O as in 2.6, then run ur3e_ros.urp ---
+
+# T1  UR driver
+ros2 launch ur_robot_driver ur_control.launch.py ur_type:=ur3e robot_ip:=192.168.77.22 launch_rviz:=false
+# T2  MoveIt
+ros2 launch ur_moveit_config ur_moveit.launch.py ur_type:=ur3e robot_ip:=192.168.77.22
+# T3  gripper (after T1; restart it if T1 or the pendant program restarts)
+ros2 launch robotiq_api_wrapper hande_driver.launch.py
+# T4  perception, in the robot frame
+ros2 launch ur3e_hande_perception perception.launch.py base_frame:=base_link
+# T5  read the object position from the T4 log ("Published metadata for object 0 at [x y z]"), then
+ros2 run ur3e_hande_moveit_py pnp_demo --ros-args -p obj_pos:="0.213 0.33 0.03" -p place_pos:="0.053 0.399 0.04"
+```

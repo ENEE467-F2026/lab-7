@@ -35,7 +35,8 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && rm -rf /var/lib/apt/lists/*
 
 # Python packages
-RUN pip install ipython scikit-image==0.21.0 numpy==1.26.4 scipy==1.10.1 scikit-learn roboticstoolbox-python==1.1.0 python-fcl==0.7.0.8 transforms3d==0.4.2 
+# RUN pip install ipython scikit-image==0.21.0 numpy==1.26.4 scipy==1.10.1 scikit-learn roboticstoolbox-python==1.1.0 python-fcl==0.7.0.8 transforms3d==0.4.2 
+RUN pip install ipython scikit-image==0.21.0 numpy==1.26.4 scipy==1.10.1 scikit-learn roboticstoolbox-python==1.1.0 rtb-data==1.0.1 spatialgeometry==1.1.0 python-fcl==0.7.0.8 transforms3d==0.4.2
 
 # Librealsense setup
 ARG LIBREALSENSE_TAG=v2.57.3
@@ -49,11 +50,28 @@ RUN python3 -m pip install pyrealsense2 --no-cache-dir --ignore-installed \
  || (cd /opt/librealsense && python3 -m pip install . --no-cache-dir --ignore-installed)
 
 # MoveIt, UR Drivers, ROS 2 control
+# RUN apt-get update && apt-get install -y --no-install-recommends \
+#     ros-${ROS_DISTRO}-ros2-control \
+#     ros-${ROS_DISTRO}-ros2-controllers \
+#     ros-${ROS_DISTRO}-joint-state-publisher-gui \
+#     ros-${ROS_DISTRO}-moveit* \
+#     ros-${ROS_DISTRO}-ur* \
+#     ros-${ROS_DISTRO}-foxglove-bridge \
+#     ros-${ROS_DISTRO}-rqt-image-view \
+#     && rm -rf /var/lib/apt/lists/*
+    
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-${ROS_DISTRO}-ros2-control \
     ros-${ROS_DISTRO}-ros2-controllers \
     ros-${ROS_DISTRO}-joint-state-publisher-gui \
-    ros-${ROS_DISTRO}-moveit* \
+    ros-${ROS_DISTRO}-moveit \
+    ros-${ROS_DISTRO}-moveit-servo \
+    ros-${ROS_DISTRO}-moveit-py \
+    ros-${ROS_DISTRO}-moveit-visual-tools \
+    ros-${ROS_DISTRO}-moveit-planners-chomp \
+    ros-${ROS_DISTRO}-moveit-hybrid-planning \
+    ros-${ROS_DISTRO}-moveit-ros-control-interface \
+    ros-${ROS_DISTRO}-moveit-resources \
     ros-${ROS_DISTRO}-ur* \
     ros-${ROS_DISTRO}-foxglove-bridge \
     ros-${ROS_DISTRO}-rqt-image-view \
