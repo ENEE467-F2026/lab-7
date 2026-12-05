@@ -628,15 +628,40 @@ class PickAndPlaceSim(Node):
         self.get_logger().info(f"Added {shape} '{obj_id}' at {pos}")
 
 
+# def main(args=None):
+#     rclpy.init(args=args)
+#     node = PickAndPlaceSim()
+#     try:
+#         rclpy.spin(node)
+#     except KeyboardInterrupt:
+#         pass
+#     node.destroy_node()
+#     rclpy.shutdown()
+
 def main(args=None):
-    rclpy.init(args=args)
-    node = PickAndPlaceSim()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    node.destroy_node()
-    rclpy.shutdown()
+   rclpy.init(args=args)
+   node = PickAndPlaceSim()
+   try:
+       node._start_timer.cancel()
+       t_end = time.time() + 1.5
+       while rclpy.ok() and time.time() < t_end:
+           rclpy.spin_once(node, timeout_sec=0.1)
+       t_end = time.time() + 3.0
+       if node.moveit2.joint_state is None:
+           node.get_logger().info("Waiting for joint states before starting pick-and-place...")
+       while rclpy.ok() and node.moveit2.joint_state is None and time.time() < t_end:
+           rclpy.spin_once(node, timeout_sec=0.1)
+       node._synchronous = node.get_parameter("synchronous").get_parameter_value().bool_value
+       try:
+           node.start_sequence()
+       except Exception as e:
+           node.get_logger().error(f"Start sequence failed: {e}")
+       rclpy.spin(node)
+   except KeyboardInterrupt:
+       pass
+   node.destroy_node()
+   rclpy.shutdown()
+
 
 
 if __name__ == "__main__":
