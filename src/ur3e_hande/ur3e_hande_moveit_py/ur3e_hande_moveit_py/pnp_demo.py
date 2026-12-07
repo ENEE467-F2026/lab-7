@@ -208,6 +208,8 @@ class PickAndPlace(Node):
         # Compute joint targets with IK
         # TODO (2a) — Compute IK for each sub-task
         # using self.solve_ik(...) with appropriate seeds ie home_q, self.approach_q, etc.
+        
+
 
         self.get_logger().info(f"Computing IK for approach at {self.approach_pos}")
         self.approach_q = None
